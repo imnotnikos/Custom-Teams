@@ -10,6 +10,7 @@ import org.bukkit.Color;
 import org.bukkit.FireworkEffect;
 import org.bukkit.GameMode;
 import org.bukkit.GameRule;
+import org.bukkit.GameRules;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.Particle;
@@ -350,10 +351,10 @@ public class CustomTeamsPlugin extends JavaPlugin implements Listener, CommandEx
 
     /** Re-applies all four world-toggle game rules (called on enable and whenever one is flipped). */
     private void applyAllWorldGameRules() {
-        applyGameRule(GameRule.MOB_GRIEFING, mobGriefingEnabled);
-        applyGameRule(GameRule.DO_DAYLIGHT_CYCLE, daylightCycleEnabled);
-        applyGameRule(GameRule.DO_MOB_SPAWNING, mobSpawningEnabled);
-        applyGameRule(GameRule.DO_WEATHER_CYCLE, weatherCycleEnabled);
+        applyGameRule(GameRules.MOB_GRIEFING, mobGriefingEnabled);
+        applyGameRule(GameRules.ADVANCE_TIME, daylightCycleEnabled);
+        applyGameRule(GameRules.SPAWN_MOBS, mobSpawningEnabled);
+        applyGameRule(GameRules.ADVANCE_WEATHER, weatherCycleEnabled);
     }
 
     /**
@@ -1783,25 +1784,25 @@ public class CustomTeamsPlugin extends JavaPlugin implements Listener, CommandEx
                 mobGriefingEnabled = !mobGriefingEnabled;
                 getConfig().set("settings.mob-griefing", mobGriefingEnabled);
                 saveConfig();
-                applyGameRule(GameRule.MOB_GRIEFING, mobGriefingEnabled);
+                applyGameRule(GameRules.MOB_GRIEFING, mobGriefingEnabled);
                 openGameOptionsGUI(player);
             } else if (e.getRawSlot() == 29) {
                 daylightCycleEnabled = !daylightCycleEnabled;
                 getConfig().set("settings.daylight-cycle", daylightCycleEnabled);
                 saveConfig();
-                applyGameRule(GameRule.DO_DAYLIGHT_CYCLE, daylightCycleEnabled);
+                applyGameRule(GameRules.ADVANCE_TIME, daylightCycleEnabled);
                 openGameOptionsGUI(player);
             } else if (e.getRawSlot() == 30) {
                 mobSpawningEnabled = !mobSpawningEnabled;
                 getConfig().set("settings.mob-spawning", mobSpawningEnabled);
                 saveConfig();
-                applyGameRule(GameRule.DO_MOB_SPAWNING, mobSpawningEnabled);
+                applyGameRule(GameRules.SPAWN_MOBS, mobSpawningEnabled);
                 openGameOptionsGUI(player);
             } else if (e.getRawSlot() == 31) {
                 weatherCycleEnabled = !weatherCycleEnabled;
                 getConfig().set("settings.weather-cycle", weatherCycleEnabled);
                 saveConfig();
-                applyGameRule(GameRule.DO_WEATHER_CYCLE, weatherCycleEnabled);
+                applyGameRule(GameRules.ADVANCE_WEATHER, weatherCycleEnabled);
                 if (!weatherCycleEnabled) {
                     for (World world : Bukkit.getWorlds()) {
                         world.setStorm(false);

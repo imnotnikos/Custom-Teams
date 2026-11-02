@@ -2,12 +2,12 @@
 
 <img src="assets/icon.png" width="100" height="100" alt="Custom Teams icon" />
 
-# Custom Teams - Paper 1.21.11 Plugin
+# Custom Teams - Paper 26.2 & 26.3 Plugin
 
 
-[![Minecraft](https://img.shields.io/badge/Minecraft-1.21.11-brightgreen?style=flat-square&logo=minecraft&logoColor=white)](https://minecraft.net)
+[![Minecraft](https://img.shields.io/badge/Minecraft-26.2%20%7C%2026.3-brightgreen?style=flat-square&logo=minecraft&logoColor=white)](https://minecraft.net)
 [![Paper](https://img.shields.io/badge/Server-Paper-blue?style=flat-square)](https://papermc.io)
-[![Java](https://img.shields.io/badge/Java-21%2B-orange?style=flat-square&logo=openjdk&logoColor=white)](https://adoptium.net)
+[![Java](https://img.shields.io/badge/Java-25%2B-orange?style=flat-square&logo=openjdk&logoColor=white)](https://adoptium.net)
 
 ***
 ### Plugin made by imNikos.
@@ -130,7 +130,7 @@ Stores the master event kit, team spawn lists, FFA spawn configuration, and each
 ## Requirements
 
 - Paper (or a Paper-based fork) — the plugin uses Paper/Adventure APIs (Adventure text components, `AsyncChatEvent`, modern world height methods).
-- Java 17+ (matching your server's Minecraft version requirements).
+- Paper **26.2 or 26.3** (v1.4+), running on Java 25. For Paper 1.21.x, use v1.3.
 
 ---
 
