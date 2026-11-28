@@ -1,5 +1,5 @@
 name: CustomTeams
-version: '1.4'
+version: '1.4.1'
 main: com.imNikos.CustomTeamsPlugin
 api-version: '26.2'
 commands:

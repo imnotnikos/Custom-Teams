@@ -2701,6 +2701,14 @@ public class CustomTeamsPlugin extends JavaPlugin implements Listener, CommandEx
             inv.setItem(slot++, item);
         }
 
+        // Update an already-open menu in place: reopening fires InventoryCloseEvent, whose
+        // "reopen next tick" logic then loops forever (and opening during a click is unsafe).
+        var view = player.getOpenInventory();
+        if (kitSelectionGuiOpenPlayers.contains(player.getUniqueId())
+                && PlainTextComponentSerializer.plainText().serialize(view.title()).equals("Choose Your Kit")) {
+            view.getTopInventory().setContents(inv.getContents());
+            return;
+        }
         player.openInventory(inv);
         kitSelectionGuiOpenPlayers.add(player.getUniqueId());
     }
