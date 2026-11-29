@@ -252,14 +252,15 @@ public class CustomTeamsPlugin extends JavaPlugin implements Listener, CommandEx
     // Team spawn editing
     private final Set<UUID> teamSpawnEditMode = new HashSet<>();
     private final Map<UUID, Map<EventTeam, List<Location>>> teamSpawnBuffer = new HashMap<>();
-    private final Map<UUID, GameMode> teamSpawnEditPrevGameMode = new HashMap<>();
+    // The editor's real inventory while their hotbar holds spawn tools (team or FFA editing).
+    // Gamemode is left alone: it only changes when an event starts.
+    private final Map<UUID, ItemStack[]> spawnEditSavedInventory = new HashMap<>();
 
     // FFA spawn editing
     private final Set<UUID> ffaSpawnEditMode = new HashSet<>();
     private final Map<UUID, String> ffaSpawnEditType = new HashMap<>(); // "EXACT" or "RADIUS"
     private final Map<UUID, List<Location>> ffaExactSpawnBuffer = new HashMap<>();
     private final Map<UUID, Integer> ffaExactSpawnNeeded = new HashMap<>();
-    private final Map<UUID, GameMode> ffaSpawnEditPrevGameMode = new HashMap<>();
 
     private BossBar eventBossBar;
 
@@ -1150,7 +1151,7 @@ public class CustomTeamsPlugin extends JavaPlugin implements Listener, CommandEx
 
         inv.setItem(10, createGuiItem(Material.LEATHER_CHESTPLATE, Component.text("Teams").color(NamedTextColor.AQUA), "Manage event teams."));
         inv.setItem(12, createGuiItem(Material.COMPASS, Component.text("Spawns").color(NamedTextColor.LIGHT_PURPLE), "Set spawn points."));
-        inv.setItem(14, createGuiItem(Material.DIAMOND_SWORD, Component.text("Admin Kits").color(NamedTextColor.GOLD), "Build unlimited kits, assign them to", "teams (or Universal), cap how many", "players may pick each one, and toggle", "the Kit Selection Phase.", "(Only the event host's kits are", "actually used in-match.)"));
+        inv.setItem(14, createGuiItem(Material.DIAMOND_SWORD, Component.text("Kits").color(NamedTextColor.GOLD), "Build unlimited kits, assign them to", "teams (or Universal), cap how many", "players may pick each one, and toggle", "the Kit Selection Phase.", "(Only the event host's kits are", "actually used in-match.)"));
         inv.setItem(16, createGuiItem(Material.COMMAND_BLOCK, Component.text("Game Options").color(NamedTextColor.YELLOW), "Gamemode, timers, and toggles."));
 
         if (eventRunning) {
@@ -1165,73 +1166,80 @@ public class CustomTeamsPlugin extends JavaPlugin implements Listener, CommandEx
         player.openInventory(inv);
     }
 
+    // Game Options layout: one row per category, with a colored label pane on the left of each row.
+    private static final int OPT_GAMEMODE = 11, OPT_LIVES = 12, OPT_REGEN = 13, OPT_HEALTH_ON_KILL = 14, OPT_HEALTH_INDICATOR = 15, OPT_INVINCIBILITY = 16;
+    private static final int OPT_COUNTDOWN = 20, OPT_KIT_TIME = 21, OPT_CELEBRATION = 22;
+    private static final int OPT_ITEM_DROPS = 29, OPT_DEATH_DROPS = 30, OPT_SMOKE = 31;
+    private static final int OPT_GRIEFING = 38, OPT_DAYLIGHT = 39, OPT_MOB_SPAWNING = 40, OPT_WEATHER = 41;
+    private static final int OPT_BACK = 49;
+
     private void openGameOptionsGUI(Player player) {
-        Inventory inv = Bukkit.createInventory(null, 45, Component.text("Game Options").color(NamedTextColor.DARK_GRAY));
+        Inventory inv = Bukkit.createInventory(null, 54, Component.text("Game Options").color(NamedTextColor.DARK_GRAY));
 
+        inv.setItem(4, createGuiItem(Material.BOOK, Component.text("Game Options").color(NamedTextColor.GOLD).decorate(TextDecoration.BOLD),
+                "Each row is one group of settings.", "Glowing = ON. Click a setting to change it."));
+
+        // Players
+        inv.setItem(9, optionLabel(Material.LIME_STAINED_GLASS_PANE, "Players", NamedTextColor.GREEN, "How participants play the match."));
         Material gmMat = targetGameMode == GameMode.SURVIVAL ? Material.IRON_PICKAXE : Material.MAP;
-        inv.setItem(10, createGuiItem(gmMat, Component.text("Gamemode: " + targetGameMode.name()).color(NamedTextColor.YELLOW), "Click to toggle Survival/Adventure."));
+        inv.setItem(OPT_GAMEMODE, createGuiItem(gmMat, Component.text("Gamemode: " + targetGameMode.name()).color(NamedTextColor.YELLOW),
+                "The gamemode players are switched to", "when the event starts.", "", "Click to toggle Survival/Adventure."));
+        ItemStack lives = createGuiItem(Material.TOTEM_OF_UNDYING, Component.text("Lives: " + maxLives).color(NamedTextColor.LIGHT_PURPLE),
+                "How many times a player respawns", "before being eliminated to spectator.", "", "Left-click: +1  Right-click: -1  (min 1)");
+        lives.setAmount(Math.max(1, Math.min(64, maxLives)));
+        inv.setItem(OPT_LIVES, lives);
+        inv.setItem(OPT_REGEN, optionToggle(Material.GOLDEN_CARROT, "Natural Regen", naturalRegenEnabled, "Participants regain health over time."));
+        inv.setItem(OPT_HEALTH_ON_KILL, optionToggle(Material.GOLDEN_APPLE, "Health on Kill", healthOnKill, "A kill instantly restores the", "killer's health and hunger."));
+        inv.setItem(OPT_HEALTH_INDICATOR, optionToggle(Material.GLISTERING_MELON_SLICE, "Health Indicator", healthIndicatorEnabled, "Shows health under nametags."));
+        inv.setItem(OPT_INVINCIBILITY, optionValue(Material.TURTLE_HELMET, "Spawn Invincibility", spawnInvincibilitySeconds,
+                "Grace period after spawning in", "where players can't take or deal damage."));
 
-        Material regenMat = naturalRegenEnabled ? Material.GOLDEN_CARROT : Material.ROTTEN_FLESH;
-        NamedTextColor regenColor = naturalRegenEnabled ? NamedTextColor.GREEN : NamedTextColor.RED;
-        inv.setItem(11, createGuiItem(regenMat, Component.text("Natural Regen: " + (naturalRegenEnabled ? "ON" : "OFF")).color(regenColor), "Click to toggle natural regen for event participants only."));
+        // Timers
+        inv.setItem(18, optionLabel(Material.LIGHT_BLUE_STAINED_GLASS_PANE, "Timers", NamedTextColor.AQUA, "How long each phase of the match lasts."));
+        inv.setItem(OPT_COUNTDOWN, optionValue(Material.CLOCK, "Start Countdown", startCountdownSeconds, "Countdown before the event starts."));
+        inv.setItem(OPT_KIT_TIME, optionValue(Material.ENDER_CHEST, "Inventory Management", inventoryManagementSeconds,
+                "Players are frozen to sort their kit", "(or pick one, if Kit Selection is ON)", "before the fight begins."));
+        inv.setItem(OPT_CELEBRATION, optionValue(Material.FIREWORK_ROCKET, "Celebration Time", celebrationSeconds, "Fireworks for the winner before", "everyone is sent back."));
 
-        Material hokMat = healthOnKill ? Material.GOLDEN_APPLE : Material.APPLE;
-        NamedTextColor hokColor = healthOnKill ? NamedTextColor.GREEN : NamedTextColor.RED;
-        inv.setItem(12, createGuiItem(hokMat, Component.text("Health on Kill: " + (healthOnKill ? "ON" : "OFF")).color(hokColor), "Click to toggle."));
+        // Items
+        inv.setItem(27, optionLabel(Material.ORANGE_STAINED_GLASS_PANE, "Items", NamedTextColor.GOLD, "What happens to items during the match."));
+        inv.setItem(OPT_ITEM_DROPS, optionToggle(Material.HOPPER, "Item Drops", itemDropEnabled, "Participants can drop items with Q."));
+        inv.setItem(OPT_DEATH_DROPS, optionToggle(Material.SKELETON_SKULL, "Death Drops", dropItemsOnDeath,
+                "A dead participant's items land", "on the ground. (They lose them", "either way.)"));
+        inv.setItem(OPT_SMOKE, optionToggle(Material.LINGERING_POTION, "Smoke Grenades", lingeringSmokeGrenadesEnabled,
+                "Lingering potions puff out smoke", "while they linger."));
 
-        inv.setItem(14, createGuiItem(Material.CLOCK, Component.text("Start Countdown: " + startCountdownSeconds + "s").color(NamedTextColor.AQUA), "Click to cycle: 0 / 5 / 10 seconds."));
-        inv.setItem(15, createGuiItem(Material.ENDER_CHEST, Component.text("Inventory Management: " + inventoryManagementSeconds + "s").color(NamedTextColor.LIGHT_PURPLE), "Freeze players to manage their kit", "before the match truly begins.", "Click to cycle: 0 / 5 / 10 seconds."));
-        inv.setItem(16, createGuiItem(Material.FIREWORK_ROCKET, Component.text("Celebration Time: " + celebrationSeconds + "s").color(NamedTextColor.GOLD), "Click to cycle: 0 / 5 / 10 seconds."));
+        // World (server-wide)
+        inv.setItem(36, optionLabel(Material.PURPLE_STAINED_GLASS_PANE, "World", NamedTextColor.LIGHT_PURPLE, "Server-wide rules.", "These apply even outside events."));
+        inv.setItem(OPT_GRIEFING, optionToggle(Material.TNT, "Mob Griefing", mobGriefingEnabled, "Explosions and mobs can", "break or change blocks."));
+        inv.setItem(OPT_DAYLIGHT, optionToggle(Material.DAYLIGHT_DETECTOR, "Time of Day", daylightCycleEnabled, "The day/night cycle moves on its own."));
+        inv.setItem(OPT_MOB_SPAWNING, optionToggle(Material.SPAWNER, "Mob Spawning", mobSpawningEnabled, "Mobs spawn naturally."));
+        inv.setItem(OPT_WEATHER, optionToggle(Material.WATER_BUCKET, "Weather", weatherCycleEnabled, "Rain and thunder can happen.", "Turning OFF also clears the sky now."));
 
-        Material healthMat = healthIndicatorEnabled ? Material.BEETROOT : Material.GRAY_DYE;
-        NamedTextColor healthColor = healthIndicatorEnabled ? NamedTextColor.GREEN : NamedTextColor.RED;
-        inv.setItem(19, createGuiItem(healthMat, Component.text("Health Indicator: " + (healthIndicatorEnabled ? "ON" : "OFF")).color(healthColor), "Shows health under nametags.", "Click to toggle."));
-
-        Material dropMat = itemDropEnabled ? Material.HOPPER : Material.BARRIER;
-        NamedTextColor dropColor = itemDropEnabled ? NamedTextColor.GREEN : NamedTextColor.RED;
-        inv.setItem(20, createGuiItem(dropMat, Component.text("Item Drops: " + (itemDropEnabled ? "ON" : "OFF")).color(dropColor), "Click to toggle item dropping", "for event participants."));
-
-        Material deathDropMat = dropItemsOnDeath ? Material.CHEST : Material.BARRIER;
-        NamedTextColor deathDropColor = dropItemsOnDeath ? NamedTextColor.GREEN : NamedTextColor.RED;
-        inv.setItem(22, createGuiItem(deathDropMat, Component.text("Death Drops: " + (dropItemsOnDeath ? "ON" : "OFF")).color(deathDropColor),
-                "Click to toggle whether a participant's", "items land on the ground when they die.",
-                "(They still lose the items either way -", "this only controls if they're dropped.)"));
-
-        inv.setItem(21, createGuiItem(Material.SHIELD, Component.text("Spawn Invincibility: " + spawnInvincibilitySeconds + "s").color(NamedTextColor.AQUA), "Grace period after spawning in", "(and after kit management, if any)", "where players can't take or deal damage.", "Click to cycle: 0 / 5 / 10 seconds."));
-
-        inv.setItem(23, createGuiItem(Material.TOTEM_OF_UNDYING, Component.text("Lives: " + maxLives).color(NamedTextColor.LIGHT_PURPLE),
-                "How many times a player respawns", "at their team's spawnpoint before", "being eliminated to spectator.",
-                "Left-click: +1  Right-click: -1  (min 1)"));
-
-        Material griefMat = mobGriefingEnabled ? Material.TNT : Material.BARRIER;
-        NamedTextColor griefColor = mobGriefingEnabled ? NamedTextColor.GREEN : NamedTextColor.RED;
-        inv.setItem(28, createGuiItem(griefMat, Component.text("Mob Griefing: " + (mobGriefingEnabled ? "ON" : "OFF")).color(griefColor),
-                "Whether explosions/mobs can", "break or change blocks.", "Click to toggle. (Server-wide)"));
-
-        Material timeMat = daylightCycleEnabled ? Material.CLOCK : Material.DAYLIGHT_DETECTOR;
-        NamedTextColor timeColor = daylightCycleEnabled ? NamedTextColor.GREEN : NamedTextColor.RED;
-        inv.setItem(29, createGuiItem(timeMat, Component.text("Time of Day: " + (daylightCycleEnabled ? "ON" : "OFF")).color(timeColor),
-                "Whether the day/night cycle", "progresses on its own.", "Click to toggle. (Server-wide)"));
-
-        Material spawnMat = mobSpawningEnabled ? Material.SPAWNER : Material.BARRIER;
-        NamedTextColor spawnColor = mobSpawningEnabled ? NamedTextColor.GREEN : NamedTextColor.RED;
-        inv.setItem(30, createGuiItem(spawnMat, Component.text("Mob Spawning: " + (mobSpawningEnabled ? "ON" : "OFF")).color(spawnColor),
-                "Whether new mobs can", "naturally spawn.", "Click to toggle. (Server-wide)"));
-
-        Material weatherMat = weatherCycleEnabled ? Material.WATER_BUCKET : Material.SUNFLOWER;
-        NamedTextColor weatherColor = weatherCycleEnabled ? NamedTextColor.GREEN : NamedTextColor.RED;
-        inv.setItem(31, createGuiItem(weatherMat, Component.text("Weather: " + (weatherCycleEnabled ? "ON" : "OFF")).color(weatherColor),
-                "Whether rain/thunder can", "occur naturally.", "Turning OFF also clears", "any weather right away.",
-                "Click to toggle. (Server-wide)"));
-
-        Material smokeMat = lingeringSmokeGrenadesEnabled ? Material.LINGERING_POTION : Material.GLASS_BOTTLE;
-        NamedTextColor smokeColor = lingeringSmokeGrenadesEnabled ? NamedTextColor.GREEN : NamedTextColor.RED;
-        inv.setItem(32, createGuiItem(smokeMat, Component.text("Smoke Grenades: " + (lingeringSmokeGrenadesEnabled ? "ON" : "OFF")).color(smokeColor),
-                "Lingering potions puff out poof", "particles while they linger,", "like a smoke grenade.",
-                "Click to toggle."));
-
-        inv.setItem(40, createGuiItem(Material.ARROW, Component.text("Back").color(NamedTextColor.GRAY)));
+        inv.setItem(OPT_BACK, createGuiItem(Material.ARROW, Component.text("Back").color(NamedTextColor.GRAY)));
         player.openInventory(inv);
+    }
+
+    private ItemStack optionLabel(Material pane, String name, NamedTextColor color, String... lore) {
+        return createGuiItem(pane, Component.text(name).color(color).decorate(TextDecoration.BOLD), lore);
+    }
+
+    /** An ON/OFF setting: same icon either way, glowing when ON. */
+    private ItemStack optionToggle(Material icon, String name, boolean on, String... lore) {
+        List<String> lines = new ArrayList<>(List.of(lore));
+        lines.add("");
+        lines.add("Click to turn " + (on ? "OFF" : "ON") + ".");
+        ItemStack item = createGuiItem(icon, Component.text(name + ": " + (on ? "ON" : "OFF")).color(on ? NamedTextColor.GREEN : NamedTextColor.RED),
+                lines.toArray(new String[0]));
+        return on ? glow(item) : item;
+    }
+
+    /** A 0 / 5 / 10 second setting. */
+    private ItemStack optionValue(Material icon, String name, int seconds, String... lore) {
+        List<String> lines = new ArrayList<>(List.of(lore));
+        lines.add("");
+        lines.add("Click to cycle: 0 / 5 / 10 seconds.");
+        return createGuiItem(icon, Component.text(name + ": " + seconds + "s").color(NamedTextColor.AQUA), lines.toArray(new String[0]));
     }
 
     private void openTeamsMenuGUI(Player player) {
@@ -1239,13 +1247,11 @@ public class CustomTeamsPlugin extends JavaPlugin implements Listener, CommandEx
 
         EventMode displayMode = queuedMode != null ? queuedMode : EventMode.FFA;
         Material modeMat = displayMode == EventMode.FFA ? Material.IRON_SWORD : Material.SHIELD;
-        inv.setItem(4, createGuiItem(modeMat, Component.text("Game Type: " + displayMode.name()).color(NamedTextColor.YELLOW).decorate(TextDecoration.BOLD),
-                "The mode that will run on the next Start Event.", "Click to switch between FFA and Teams."));
+        inv.setItem(4, glow(createGuiItem(modeMat, Component.text("Game Type: " + displayMode.name()).color(NamedTextColor.YELLOW).decorate(TextDecoration.BOLD),
+                "The mode that will run on the next Start Event.", "Click to switch between FFA and Teams.")));
 
         inv.setItem(11, createGuiItem(Material.IRON_SWORD, Component.text("Free-For-All (FFA)").color(NamedTextColor.RED), "Select players and each fights solo."));
-        inv.setItem(14, createGuiItem(Material.WHITE_WOOL, Component.text("Manual Teams").color(NamedTextColor.GREEN), "Select a color and assign players manually."));
-        inv.setItem(15, createGuiItem(Material.NETHER_STAR, Component.text("Autofill Teams").color(NamedTextColor.LIGHT_PURPLE),
-                "Randomly spreads all online players", "evenly across the 4 teams.", "Shuffles differently every time."));
+        inv.setItem(15, createGuiItem(Material.SHIELD, Component.text("Teams").color(NamedTextColor.GREEN), "Pick a team color and assign players,", "or autofill everyone."));
         inv.setItem(22, createGuiItem(Material.ARROW, Component.text("Back").color(NamedTextColor.GRAY)));
         player.openInventory(inv);
     }
@@ -1281,11 +1287,10 @@ public class CustomTeamsPlugin extends JavaPlugin implements Listener, CommandEx
         Set<UUID> selected = ffaSelections.computeIfAbsent(player.getUniqueId(), k -> new HashSet<>());
 
         List<Player> online = new ArrayList<>(Bukkit.getOnlinePlayers());
-        int perPage = 45;
-        int start = page * perPage;
+        List<Integer> slots = pagedSlots(online.size());
+        int start = page * slots.size();
 
-        int slot = 0;
-        for (int i = start; i < online.size() && slot < perPage; i++, slot++) {
+        for (int i = start, n = 0; i < online.size() && n < slots.size(); i++, n++) {
             Player p = online.get(i);
             ItemStack head = new ItemStack(Material.PLAYER_HEAD);
             SkullMeta meta = (SkullMeta) head.getItemMeta();
@@ -1302,13 +1307,14 @@ public class CustomTeamsPlugin extends JavaPlugin implements Listener, CommandEx
                 }
                 head.setItemMeta(meta);
             }
-            inv.setItem(slot, head);
+            inv.setItem(slots.get(n), head);
         }
 
         inv.setItem(45, createGuiItem(Material.BARRIER, Component.text("Clear Selection").color(NamedTextColor.RED)));
-        if (page > 0) inv.setItem(46, createGuiItem(Material.ARROW, Component.text("Previous Page").color(NamedTextColor.GRAY)));
-        inv.setItem(49, createGuiItem(Material.OAK_DOOR, Component.text("Back").color(NamedTextColor.GRAY)));
-        if (start + perPage < online.size()) inv.setItem(52, createGuiItem(Material.ARROW, Component.text("Next Page").color(NamedTextColor.GRAY)));
+        addPageButtons(inv, page, start + slots.size() < online.size());
+        inv.setItem(49, createGuiItem(Material.ARROW, Component.text("Back").color(NamedTextColor.GRAY)));
+        inv.setItem(52, createGuiItem(Material.NETHER_STAR, Component.text("Select All").color(NamedTextColor.LIGHT_PURPLE),
+                "Adds every online player", "to the FFA selection."));
         inv.setItem(53, createGuiItem(Material.EMERALD_BLOCK, Component.text("Confirm & Set FFA Roster").color(NamedTextColor.GREEN).decorate(TextDecoration.BOLD), "Selected so far: " + selected.size()));
 
         player.openInventory(inv);
@@ -1321,7 +1327,31 @@ public class CustomTeamsPlugin extends JavaPlugin implements Listener, CommandEx
             inv.setItem(i, createGuiItem(teams[i].getWool(), Component.text(teams[i].getDisplayName()).color(teams[i].getScoreboardColor())));
         }
         inv.setItem(22, createGuiItem(Material.ARROW, Component.text("Back").color(NamedTextColor.GRAY)));
+        inv.setItem(26, createGuiItem(Material.NETHER_STAR, Component.text("Autofill Teams").color(NamedTextColor.LIGHT_PURPLE),
+                "Randomly spreads all online players", "evenly across the 4 teams.", "Shuffles differently every time."));
         player.openInventory(inv);
+    }
+
+    // Paged lists use slots 0-44. When the list needs more than one page, slot 36 (above the
+    // bottom-left button) holds Previous Page and slot 44 (above the bottom-right button) Next Page.
+    private static final int PREV_PAGE_SLOT = 36, NEXT_PAGE_SLOT = 44;
+
+    private List<Integer> pagedSlots(int total) {
+        List<Integer> slots = new ArrayList<>();
+        for (int i = 0; i < 45; i++) {
+            if (total <= 45 || (i != PREV_PAGE_SLOT && i != NEXT_PAGE_SLOT)) slots.add(i);
+        }
+        return slots;
+    }
+
+    /** True when the click hit a shown Previous/Next Page button (only exists when the list spans pages). */
+    private boolean isPageButton(int rawSlot, ItemStack item, int total) {
+        return total > 45 && (rawSlot == PREV_PAGE_SLOT || rawSlot == NEXT_PAGE_SLOT) && item != null;
+    }
+
+    private void addPageButtons(Inventory inv, int page, boolean hasNext) {
+        if (page > 0) inv.setItem(PREV_PAGE_SLOT, createGuiItem(Material.PINK_GLAZED_TERRACOTTA, Component.text("Previous Page").color(NamedTextColor.LIGHT_PURPLE)));
+        if (hasNext) inv.setItem(NEXT_PAGE_SLOT, createGuiItem(Material.PINK_GLAZED_TERRACOTTA, Component.text("Next Page").color(NamedTextColor.LIGHT_PURPLE)));
     }
 
     private void openPlayerAssignGUI(Player player, EventTeam teamColor) {
@@ -1442,20 +1472,20 @@ public class CustomTeamsPlugin extends JavaPlugin implements Listener, CommandEx
         return contents != null && contents.size() == 54;
     }
 
-    // ---------- Admin Kits list GUI (unlimited kits, paginated) ----------
+    // ---------- Kits list GUI (unlimited kits, paginated) ----------
 
     private void openAdminKitsGUI(Player player, int page) {
         UUID ownerId = player.getUniqueId();
         List<String> ids = getKitIds(ownerId);
         kitListPage.put(ownerId, page);
 
-        Inventory inv = Bukkit.createInventory(null, 54, Component.text("Admin Kits").color(NamedTextColor.DARK_GRAY));
+        Inventory inv = Bukkit.createInventory(null, 54, Component.text("Kits").color(NamedTextColor.DARK_GRAY));
         String choice = kitsDb.getString("playerkits." + ownerId + ".choice", ids.isEmpty() ? null : ids.get(0));
 
-        int perPage = 45;
-        int start = page * perPage;
-        int slot = 0;
-        for (int i = start; i < ids.size() && slot < perPage; i++, slot++) {
+        List<Integer> slots = pagedSlots(ids.size());
+        int start = page * slots.size();
+        for (int i = start, n = 0; i < ids.size() && n < slots.size(); i++, n++) {
+            int slot = slots.get(n);
             String kitId = ids.get(i);
             String team = getKitTeam(ownerId, kitId);
             int maxPlayers = getKitMaxPlayers(ownerId, kitId);
@@ -1482,16 +1512,14 @@ public class CustomTeamsPlugin extends JavaPlugin implements Listener, CommandEx
             inv.setItem(slot, item);
         }
 
-        if (page > 0) inv.setItem(45, createGuiItem(Material.ARROW, Component.text("Previous Page").color(NamedTextColor.GRAY)));
-        inv.setItem(46, createGuiItem(Material.NETHER_STAR, Component.text("Add New Kit").color(NamedTextColor.GREEN).decorate(TextDecoration.BOLD), "Creates a new blank kit."));
+        addPageButtons(inv, page, start + slots.size() < ids.size());
+        inv.setItem(45, createGuiItem(Material.NETHER_STAR, Component.text("Add New Kit").color(NamedTextColor.GREEN).decorate(TextDecoration.BOLD), "Creates a new blank kit."));
+        inv.setItem(49, createGuiItem(Material.ARROW, Component.text("Back").color(NamedTextColor.GRAY)));
 
         Material phaseMat = kitSelectionPhaseEnabled ? Material.LIME_DYE : Material.GRAY_DYE;
         NamedTextColor phaseColor = kitSelectionPhaseEnabled ? NamedTextColor.GREEN : NamedTextColor.RED;
-        inv.setItem(49, createGuiItem(phaseMat, Component.text("Kit Selection Phase: " + (kitSelectionPhaseEnabled ? "ON" : "OFF")).color(phaseColor),
+        inv.setItem(53, createGuiItem(phaseMat, Component.text("Kit Selection Phase: " + (kitSelectionPhaseEnabled ? "ON" : "OFF")).color(phaseColor),
                 "If ON, players choose from admin-", "approved kits during the inventory", "management phase before each match.", "Click to toggle."));
-
-        if (start + perPage < ids.size()) inv.setItem(52, createGuiItem(Material.ARROW, Component.text("Next Page").color(NamedTextColor.GRAY)));
-        inv.setItem(53, createGuiItem(Material.ARROW, Component.text("Back").color(NamedTextColor.GRAY)));
         player.openInventory(inv);
     }
 
@@ -1671,8 +1699,8 @@ public class CustomTeamsPlugin extends JavaPlugin implements Listener, CommandEx
 
     private void openSpawnsMenuGUI(Player player) {
         Inventory inv = Bukkit.createInventory(null, 27, Component.text("Spawn Setup").color(NamedTextColor.DARK_GRAY));
-        inv.setItem(11, createGuiItem(Material.PLAYER_HEAD, Component.text("FFA Spawns").color(NamedTextColor.RED), "Set up spawns for Free-For-All."));
-        inv.setItem(15, createGuiItem(Material.WHITE_BANNER, Component.text("Team Spawns").color(NamedTextColor.AQUA), "Set up spawns for each team."));
+        inv.setItem(11, createGuiItem(Material.IRON_SWORD, Component.text("FFA Spawns").color(NamedTextColor.RED), "Set up spawns for Free-For-All."));
+        inv.setItem(15, createGuiItem(Material.SHIELD, Component.text("Team Spawns").color(NamedTextColor.AQUA), "Set up spawns for each team."));
         inv.setItem(22, createGuiItem(Material.ARROW, Component.text("Back").color(NamedTextColor.GRAY)));
         player.openInventory(inv);
     }
@@ -1724,81 +1752,81 @@ public class CustomTeamsPlugin extends JavaPlugin implements Listener, CommandEx
         }
         else if (title.equals("Game Options")) {
             e.setCancelled(true);
-            if (e.getRawSlot() == 10) {
+            if (e.getRawSlot() == OPT_GAMEMODE) {
                 targetGameMode = (targetGameMode == GameMode.SURVIVAL) ? GameMode.ADVENTURE : GameMode.SURVIVAL;
                 getConfig().set("settings.gamemode-on-start", targetGameMode.name());
                 saveConfig();
                 openGameOptionsGUI(player);
-            } else if (e.getRawSlot() == 11) {
+            } else if (e.getRawSlot() == OPT_REGEN) {
                 naturalRegenEnabled = !naturalRegenEnabled;
                 getConfig().set("settings.natural-regen", naturalRegenEnabled);
                 saveConfig();
                 openGameOptionsGUI(player);
-            } else if (e.getRawSlot() == 12) {
+            } else if (e.getRawSlot() == OPT_HEALTH_ON_KILL) {
                 healthOnKill = !healthOnKill;
                 getConfig().set("settings.health-on-kill", healthOnKill);
                 saveConfig();
                 openGameOptionsGUI(player);
-            } else if (e.getRawSlot() == 14) {
+            } else if (e.getRawSlot() == OPT_COUNTDOWN) {
                 startCountdownSeconds = cycleTime(startCountdownSeconds);
                 getConfig().set("settings.start-countdown", startCountdownSeconds);
                 saveConfig();
                 openGameOptionsGUI(player);
-            } else if (e.getRawSlot() == 15) {
+            } else if (e.getRawSlot() == OPT_KIT_TIME) {
                 inventoryManagementSeconds = cycleInventoryManagementTime(inventoryManagementSeconds);
                 getConfig().set("settings.inventory-management-time", inventoryManagementSeconds);
                 saveConfig();
                 openGameOptionsGUI(player);
-            } else if (e.getRawSlot() == 16) {
+            } else if (e.getRawSlot() == OPT_CELEBRATION) {
                 celebrationSeconds = cycleTime(celebrationSeconds);
                 getConfig().set("settings.celebration-time", celebrationSeconds);
                 saveConfig();
                 openGameOptionsGUI(player);
-            } else if (e.getRawSlot() == 19) {
+            } else if (e.getRawSlot() == OPT_HEALTH_INDICATOR) {
                 healthIndicatorEnabled = !healthIndicatorEnabled;
                 getConfig().set("settings.health-indicator", healthIndicatorEnabled);
                 saveConfig();
                 applyHealthIndicatorDisplay();
                 openGameOptionsGUI(player);
-            } else if (e.getRawSlot() == 20) {
+            } else if (e.getRawSlot() == OPT_ITEM_DROPS) {
                 itemDropEnabled = !itemDropEnabled;
                 getConfig().set("settings.item-drop-enabled", itemDropEnabled);
                 saveConfig();
                 openGameOptionsGUI(player);
-            } else if (e.getRawSlot() == 21) {
+            } else if (e.getRawSlot() == OPT_INVINCIBILITY) {
                 spawnInvincibilitySeconds = cycleTime(spawnInvincibilitySeconds);
                 getConfig().set("settings.spawn-invincibility", spawnInvincibilitySeconds);
                 saveConfig();
                 openGameOptionsGUI(player);
-            } else if (e.getRawSlot() == 22) {
+            } else if (e.getRawSlot() == OPT_DEATH_DROPS) {
                 dropItemsOnDeath = !dropItemsOnDeath;
                 getConfig().set("settings.drop-items-on-death", dropItemsOnDeath);
                 saveConfig();
                 openGameOptionsGUI(player);
-            } else if (e.getRawSlot() == 23) {
+            } else if (e.getRawSlot() == OPT_LIVES) {
                 maxLives = cycleLives(maxLives, e.getClick().isRightClick() ? -1 : 1);
                 getConfig().set("settings.max-lives", maxLives);
                 saveConfig();
                 openGameOptionsGUI(player);
-            } else if (e.getRawSlot() == 28) {
+            } else if (e.getRawSlot() == OPT_GRIEFING) {
                 mobGriefingEnabled = !mobGriefingEnabled;
                 getConfig().set("settings.mob-griefing", mobGriefingEnabled);
                 saveConfig();
                 applyGameRule(GameRules.MOB_GRIEFING, mobGriefingEnabled);
                 openGameOptionsGUI(player);
-            } else if (e.getRawSlot() == 29) {
+            } else if (e.getRawSlot() == OPT_DAYLIGHT) {
                 daylightCycleEnabled = !daylightCycleEnabled;
                 getConfig().set("settings.daylight-cycle", daylightCycleEnabled);
                 saveConfig();
                 applyGameRule(GameRules.ADVANCE_TIME, daylightCycleEnabled);
                 openGameOptionsGUI(player);
-            } else if (e.getRawSlot() == 30) {
+            } else if (e.getRawSlot() == OPT_MOB_SPAWNING) {
                 mobSpawningEnabled = !mobSpawningEnabled;
                 getConfig().set("settings.mob-spawning", mobSpawningEnabled);
                 saveConfig();
                 applyGameRule(GameRules.SPAWN_MOBS, mobSpawningEnabled);
                 openGameOptionsGUI(player);
-            } else if (e.getRawSlot() == 31) {
+            } else if (e.getRawSlot() == OPT_WEATHER) {
                 weatherCycleEnabled = !weatherCycleEnabled;
                 getConfig().set("settings.weather-cycle", weatherCycleEnabled);
                 saveConfig();
@@ -1810,12 +1838,12 @@ public class CustomTeamsPlugin extends JavaPlugin implements Listener, CommandEx
                     }
                 }
                 openGameOptionsGUI(player);
-            } else if (e.getRawSlot() == 32) {
+            } else if (e.getRawSlot() == OPT_SMOKE) {
                 lingeringSmokeGrenadesEnabled = !lingeringSmokeGrenadesEnabled;
                 getConfig().set("settings.lingering-smoke-grenades", lingeringSmokeGrenadesEnabled);
                 saveConfig();
                 openGameOptionsGUI(player);
-            } else if (e.getRawSlot() == 40) {
+            } else if (e.getRawSlot() == OPT_BACK) {
                 openMainGUI(player);
             }
         }
@@ -1826,11 +1854,7 @@ public class CustomTeamsPlugin extends JavaPlugin implements Listener, CommandEx
                 openTeamsMenuGUI(player);
             }
             else if (e.getRawSlot() == 11) openFFASelectGUI(player, 0);
-            else if (e.getRawSlot() == 14) openColorSelectGUI(player);
-            else if (e.getRawSlot() == 15) {
-                autofillTeams(player);
-                openTeamsMenuGUI(player);
-            }
+            else if (e.getRawSlot() == 15) openColorSelectGUI(player);
             else if (e.getRawSlot() == 22) openMainGUI(player);
         }
         else if (title.equals("FFA Participant Selector")) {
@@ -1841,12 +1865,13 @@ public class CustomTeamsPlugin extends JavaPlugin implements Listener, CommandEx
             if (e.getRawSlot() == 45) {
                 selected.clear();
                 openFFASelectGUI(player, page);
-            } else if (e.getRawSlot() == 46) {
-                openFFASelectGUI(player, Math.max(0, page - 1));
+            } else if (isPageButton(e.getRawSlot(), e.getCurrentItem(), Bukkit.getOnlinePlayers().size())) {
+                openFFASelectGUI(player, e.getRawSlot() == PREV_PAGE_SLOT ? Math.max(0, page - 1) : page + 1);
             } else if (e.getRawSlot() == 49) {
                 openTeamsMenuGUI(player);
             } else if (e.getRawSlot() == 52) {
-                openFFASelectGUI(player, page + 1);
+                for (Player p : Bukkit.getOnlinePlayers()) selected.add(p.getUniqueId());
+                openFFASelectGUI(player, page);
             } else if (e.getRawSlot() == 53) {
                 ffaPendingPlayers = new HashSet<>(selected);
                 queuedMode = EventMode.FFA;
@@ -1870,6 +1895,10 @@ public class CustomTeamsPlugin extends JavaPlugin implements Listener, CommandEx
         else if (title.equals("Select a Team Color")) {
             e.setCancelled(true);
             if (e.getRawSlot() == 22) openTeamsMenuGUI(player);
+            else if (e.getRawSlot() == 26) {
+                autofillTeams(player);
+                openColorSelectGUI(player);
+            }
             else if (e.getCurrentItem() != null && EventTeam.fromWool(e.getCurrentItem().getType()) != null) {
                 openPlayerAssignGUI(player, EventTeam.fromWool(e.getCurrentItem().getType()));
             }
@@ -2007,19 +2036,23 @@ public class CustomTeamsPlugin extends JavaPlugin implements Listener, CommandEx
                 openMasterKitEditorGUI(player);
             }
         }
-        else if (title.equals("Admin Kits")) {
+        else if (title.equals("Kits")) {
             e.setCancelled(true);
             UUID ownerId = player.getUniqueId();
             int page = kitListPage.getOrDefault(ownerId, 0);
             List<String> ids = getKitIds(ownerId);
 
-            if (e.getRawSlot() == 45 && page > 0) {
-                openAdminKitsGUI(player, page - 1);
-            } else if (e.getRawSlot() == 46) {
+            List<Integer> slots = pagedSlots(ids.size());
+
+            if (isPageButton(e.getRawSlot(), e.getCurrentItem(), ids.size())) {
+                openAdminKitsGUI(player, e.getRawSlot() == PREV_PAGE_SLOT ? Math.max(0, page - 1) : page + 1);
+            } else if (e.getRawSlot() == 45) {
                 String newId = createNewKit(ownerId);
                 player.sendMessage(Component.text("Created " + getKitName(ownerId, newId) + "!").color(NamedTextColor.GREEN));
                 openAdminKitsGUI(player, page);
             } else if (e.getRawSlot() == 49) {
+                openMainGUI(player);
+            } else if (e.getRawSlot() == 53) {
                 kitSelectionPhaseEnabled = !kitSelectionPhaseEnabled;
                 getConfig().set("settings.kit-selection-phase", kitSelectionPhaseEnabled);
                 if (kitSelectionPhaseEnabled && inventoryManagementSeconds <= 0) {
@@ -2028,12 +2061,8 @@ public class CustomTeamsPlugin extends JavaPlugin implements Listener, CommandEx
                 }
                 saveConfig();
                 openAdminKitsGUI(player, page);
-            } else if (e.getRawSlot() == 52) {
-                openAdminKitsGUI(player, page + 1);
-            } else if (e.getRawSlot() == 53) {
-                openMainGUI(player);
-            } else if (e.getRawSlot() >= 0 && e.getRawSlot() < 45) {
-                int index = page * 45 + e.getRawSlot();
+            } else if (slots.contains(e.getRawSlot())) {
+                int index = page * slots.size() + slots.indexOf(e.getRawSlot());
                 if (index < ids.size()) {
                     String kitId = ids.get(index);
                     if (e.getClick().isRightClick()) {
@@ -2126,7 +2155,7 @@ public class CustomTeamsPlugin extends JavaPlugin implements Listener, CommandEx
         player.closeInventory();
         UUID id = player.getUniqueId();
         teamSpawnEditMode.add(id);
-        teamSpawnEditPrevGameMode.put(id, player.getGameMode());
+        saveInventoryForSpawnEdit(player);
 
         Map<EventTeam, List<Location>> buffer = new EnumMap<>(EventTeam.class);
         for (EventTeam team : EventTeam.values()) {
@@ -2138,7 +2167,6 @@ public class CustomTeamsPlugin extends JavaPlugin implements Listener, CommandEx
         teamSpawnBuffer.put(id, buffer);
 
         player.getInventory().clear();
-        player.setGameMode(GameMode.CREATIVE);
 
         EventTeam[] teams = EventTeam.values();
         for (int i = 0; i < teams.length; i++) {
@@ -2174,10 +2202,18 @@ public class CustomTeamsPlugin extends JavaPlugin implements Listener, CommandEx
             player.sendMessage(Component.text("Team spawn changes discarded.").color(NamedTextColor.YELLOW));
         }
 
-        player.getInventory().clear();
-        GameMode restoreMode = teamSpawnEditPrevGameMode.remove(id);
-        player.setGameMode(restoreMode != null ? restoreMode : GameMode.SURVIVAL);
+        restoreInventoryAfterSpawnEdit(player);
         openMainGUI(player);
+    }
+
+    private void saveInventoryForSpawnEdit(Player player) {
+        spawnEditSavedInventory.putIfAbsent(player.getUniqueId(), player.getInventory().getContents());
+    }
+
+    private void restoreInventoryAfterSpawnEdit(Player player) {
+        ItemStack[] saved = spawnEditSavedInventory.remove(player.getUniqueId());
+        player.getInventory().clear();
+        if (saved != null) player.getInventory().setContents(saved);
     }
 
     private List<Location> getTeamSpawnPoints(EventTeam team) {
@@ -2337,10 +2373,9 @@ public class CustomTeamsPlugin extends JavaPlugin implements Listener, CommandEx
         ffaSpawnEditType.put(id, "EXACT");
         ffaExactSpawnNeeded.put(id, needed);
         ffaExactSpawnBuffer.put(id, new ArrayList<>());
-        ffaSpawnEditPrevGameMode.put(id, player.getGameMode());
+        saveInventoryForSpawnEdit(player);
 
         player.getInventory().clear();
-        player.setGameMode(GameMode.CREATIVE);
 
         player.getInventory().setItem(8, createGuiItem(Material.EMERALD_BLOCK, Component.text("Save and Exit").color(NamedTextColor.GREEN).decorate(TextDecoration.BOLD)));
         player.getInventory().setItem(35, createGuiItem(Material.BARRIER, Component.text("Cancel").color(NamedTextColor.RED).decorate(TextDecoration.BOLD)));
@@ -2363,10 +2398,9 @@ public class CustomTeamsPlugin extends JavaPlugin implements Listener, CommandEx
         UUID id = player.getUniqueId();
         ffaSpawnEditMode.add(id);
         ffaSpawnEditType.put(id, "RADIUS");
-        ffaSpawnEditPrevGameMode.put(id, player.getGameMode());
+        saveInventoryForSpawnEdit(player);
 
         player.getInventory().clear();
-        player.setGameMode(GameMode.CREATIVE);
 
         player.getInventory().setItem(0, new ItemStack(Material.WHITE_WOOL, 1));
         player.getInventory().setItem(8, createGuiItem(Material.EMERALD_BLOCK, Component.text("Save and Exit").color(NamedTextColor.GREEN).decorate(TextDecoration.BOLD)));
@@ -2399,9 +2433,7 @@ public class CustomTeamsPlugin extends JavaPlugin implements Listener, CommandEx
 
         ffaExactSpawnBuffer.remove(id);
         ffaExactSpawnNeeded.remove(id);
-        player.getInventory().clear();
-        GameMode restoreMode = ffaSpawnEditPrevGameMode.remove(id);
-        player.setGameMode(restoreMode != null ? restoreMode : GameMode.SURVIVAL);
+        restoreInventoryAfterSpawnEdit(player);
         openMainGUI(player);
     }
 
@@ -2517,7 +2549,7 @@ public class CustomTeamsPlugin extends JavaPlugin implements Listener, CommandEx
     /**
      * Everyone in the match uses the host's kit library - whoever clicked
      * "Start" (eventHostId) - EXCEPT the host themself, who of course still
-     * uses their own library. Players still build kits in "Admin Kits";
+     * uses their own library. Players still build kits in "Kits";
      * that library only actually gets used when they are hosting (or,
      * during a Kit Selection Phase, when the host approves specific
      * kits for everyone to pick from).
@@ -2803,12 +2835,33 @@ public class CustomTeamsPlugin extends JavaPlugin implements Listener, CommandEx
 
     @EventHandler
     public void onQuit(PlayerQuitEvent e) {
-        handleLeaveEvent(e.getPlayer());
+        Player p = e.getPlayer();
+        UUID id = p.getUniqueId();
+        // Leaving mid spawn-edit: discard the edit and hand back the real inventory (not the tools).
+        teamSpawnEditMode.remove(id);
+        teamSpawnBuffer.remove(id);
+        ffaSpawnEditMode.remove(id);
+        ffaSpawnEditType.remove(id);
+        ffaExactSpawnBuffer.remove(id);
+        ffaExactSpawnNeeded.remove(id);
+        if (spawnEditSavedInventory.containsKey(id)) restoreInventoryAfterSpawnEdit(p);
+        handleLeaveEvent(p);
     }
 
     // ==========================================
     // Utils
     // ==========================================
+
+    /** Adds an enchantment glint (no visible enchant text) so a GUI item stands out. */
+    private ItemStack glow(ItemStack item) {
+        ItemMeta meta = item.getItemMeta();
+        if (meta != null) {
+            meta.addEnchant(Enchantment.UNBREAKING, 1, true);
+            meta.addItemFlags(ItemFlag.HIDE_ENCHANTS);
+            item.setItemMeta(meta);
+        }
+        return item;
+    }
 
     private ItemStack createGuiItem(Material material, Component name, String... lore) {
         ItemStack item = new ItemStack(material, 1);
